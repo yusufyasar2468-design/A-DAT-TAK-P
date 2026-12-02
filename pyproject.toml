@@ -1,0 +1,13 @@
+[project]
+name = "aidat-takip"
+version = "1.0.0"
+description = "Apartman aidat takip uygulaması"
+requires-python = ">=3.10"
+dependencies = ["flet"]
+
+[tool.flet]
+org = "com.aidattakip"
+product = "Aidat Takip"
+
+[tool.flet.app]
+path = "src"
