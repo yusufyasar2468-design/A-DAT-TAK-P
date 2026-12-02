@@ -1,0 +1,35 @@
+name: APK olustur
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Flet kur
+        run: pip install flet flet-cli
+
+      - name: APK derle
+        run: flet build apk --yes -v
+
+      - name: APK dosyasini sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: aidat-apk
+          path: build/apk/*.apk
+          if-no-files-found: error
+          
