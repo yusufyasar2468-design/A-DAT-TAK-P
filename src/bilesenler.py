@@ -1,7 +1,7 @@
 # Ortak parçalar: alanlar, butonlar, kart, üst bar, alt bar
 import flet as ft
 from tema import GOLGE, MOR_GOLGE
-from veri import BILDIRIMLER, TAKIP_BASLANGIC_YIL, bu_yil
+from veri import TAKIP_BASLANGIC_YIL, bu_yil, okunmamis_var, daire_goster
 
 
 def alan(t, label, hint, ikon, **kw):
@@ -149,7 +149,7 @@ def ust_bar(t, app):
                 shape=ft.BoxShape.CIRCLE,
                 right=10,
                 top=10,
-                visible=len(BILDIRIMLER) > 0,
+                visible=okunmamis_var(kul),
             ),
         ],
     )
@@ -178,7 +178,7 @@ def ust_bar(t, app):
                                     weight=ft.FontWeight.BOLD,
                                     color="#FFFFFF",
                                 ),
-                                ft.Text(kul["daire"], size=13, color="#D4CCF5"),
+                                ft.Text(daire_goster(kul), size=13, color="#D4CCF5"),
                             ],
                         ),
                     ]
@@ -212,39 +212,72 @@ MENU = [
 ADMIN_SEKME = 4  # MENU içindeki Yönetici sekmesinin sırası
 
 
+ALT_BAR_YUKSEKLIK = 64
+GOSTERGE_BOSLUK = 6  # gösterge ile bar kenarı / komşu sekme arasındaki boşluk
+GOSTERGE_MS = 350  # gösterge kayma süresi (milisaniye)
+
+
 def alt_bar(t, app):
     admin = bool(app.durum["kullanici"].get("admin"))
     gorunen = MENU if admin else MENU[:ADMIN_SEKME]  # sıra numaraları aynı kalır
+    n = len(gorunen)
+    bar_w = min(app.page.width or 430, 430) - 24  # 24 = sağ+sol dış boşluk (margin)
+    oge_w = bar_w / n
+    bos = GOSTERGE_BOSLUK
+    secili_i = min(app.durum["sekme"], n - 1)
+
+    # Seçili sekmenin arkasında duran, sekmeler arasında kayan yuvarlak gösterge
+    gosterge = ft.Container(
+        left=secili_i * oge_w + bos,
+        top=bos,
+        width=oge_w - 2 * bos,
+        height=ALT_BAR_YUKSEKLIK - 2 * bos,
+        border_radius=24,
+        bgcolor="#2E" + t["vurgu"][1:],  # vurgu rengi, yarı saydam
+        animate_position=ft.Animation(GOSTERGE_MS, ft.AnimationCurve.EASE_IN_OUT),
+    )
+
     ogeler = []
+    app.alt_ogeler = []  # (ikon, yazı): tıklayınca renkleri anında güncellemek için
     for i, (ad, ikon) in enumerate(gorunen):
         secili = app.durum["sekme"] == i
         renk = t["vurgu"] if secili else t["yazi_soluk"]
+        ikon_k = ft.Icon(ikon, color=renk, size=26)
+        yazi_k = ft.Text(
+            ad,
+            size=12,
+            color=renk,
+            weight=ft.FontWeight.BOLD if secili else ft.FontWeight.NORMAL,
+        )
+        app.alt_ogeler.append((ikon_k, yazi_k))
         ogeler.append(
             ft.Container(
-                expand=1,
-                padding=6 if admin else 10,
+                width=oge_w,
+                height=ALT_BAR_YUKSEKLIK,
+                alignment=ft.Alignment(0, 0),
                 on_click=app.sekme_sec(i),
                 content=ft.Column(
+                    tight=True,
                     spacing=2,
+                    alignment=ft.MainAxisAlignment.CENTER,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    controls=[
-                        ft.Icon(ikon, color=renk, size=28),
-                        ft.Text(
-                            ad,
-                            size=12,
-                            color=renk,
-                            weight=ft.FontWeight.BOLD
-                            if secili
-                            else ft.FontWeight.NORMAL,
-                        ),
-                    ],
+                    controls=[ikon_k, yazi_k],
                 ),
             )
         )
+
+    app.gosterge = gosterge
+    app.gosterge_oge_w = oge_w
+    app.gosterge_bosluk = bos
     return ft.Container(
+        width=bar_w,
         bgcolor=t["alt_bar"],
         margin=12,
         border_radius=26,
         shadow=GOLGE,
-        content=ft.Row(spacing=0, controls=ogeler),
+        content=ft.Stack(
+            width=bar_w,
+            height=ALT_BAR_YUKSEKLIK,
+            controls=[gosterge, ft.Row(spacing=0, controls=ogeler)],
+        ),
     )

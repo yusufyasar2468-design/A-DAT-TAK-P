@@ -1,7 +1,17 @@
 import flet as ft
+import oturum
 from tema import GOLGE
 from bilesenler import alan, mor_buton, ust_mor
-from veri import ADMIN, ADMIN_KULLANICI, ADMIN_SIFRE, KAYITLI, norm, kod_bul
+from veri import (
+    ADMIN,
+    ADMIN_KULLANICI,
+    ADMIN_SIFRE,
+    KAYITLI,
+    norm,
+    kod_bul,
+    oturum_ac,
+    oturum_kapat,
+)
 
 
 def giris_ekrani(t, app):
@@ -19,12 +29,54 @@ def giris_ekrani(t, app):
     kod = alan(t, "Davet Kodu", "Örn: APARTMAN_1", ft.Icons.VPN_KEY_OUTLINED)
     hata = ft.Text("", color="#EF4444", size=13, visible=False)
 
+    # "Beni hatırla": işaretliyse bu tarayıcı bir dahaki sefere şifresiz giriş yapar
+    hatirla = ft.Checkbox(value=False)
+
+    def hatirla_degistir(e):
+        hatirla.value = not hatirla.value
+        page.update()
+
+    hatirla_satiri = ft.Row(
+        spacing=4,
+        controls=[
+            hatirla,
+            ft.Container(
+                on_click=hatirla_degistir,
+                content=ft.Text("Beni hatırla", size=14, color=t["yazi"]),
+            ),
+        ],
+    )
+
+    def unuttum_tikla(e):
+        durum["ekran"] = "sifirla"
+        app.ciz()
+
+    unuttum = ft.Container(
+        on_click=unuttum_tikla,
+        content=ft.Text(
+            "Şifremi unuttum",
+            size=14,
+            weight=ft.FontWeight.W_500,
+            color=t["vurgu"],
+        ),
+    )
+
+    async def hatirla_kaydet():
+        """"Beni hatırla" işaretliyse oturum anahtarını bu tarayıcıya kaydeder."""
+        if not hatirla.value:
+            return
+        token = oturum_ac(durum["kullanici"])
+        if await oturum.kaydet(page, token):
+            durum["oturum_token"] = token
+        else:
+            oturum_kapat(token)
+
     def hata_goster(mesaj):
         hata.value = mesaj
         hata.visible = True
         page.update()
 
-    def dene(e):
+    async def dene(e):
         k = (kullanici.value or "").strip()
         s = sifre.value or ""
         c = (kod.value or "").strip()
@@ -43,22 +95,25 @@ def giris_ekrani(t, app):
             app.ciz()
             return
 
-        # 2) Admin girişi (kullanıcı adı: harf farkı yok, şifre: birebir aynı olmalı)
-        if norm(k) == norm(ADMIN_KULLANICI) and s == ADMIN_SIFRE:
+        # 2) Admin girişi (kullanıcı adı ve şifre büyük/küçük harfe kadar birebir aynı olmalı)
+        if k == ADMIN_KULLANICI and s == ADMIN_SIFRE:
             durum["kullanici"] = dict(ADMIN)
+            await hatirla_kaydet()
             durum["giris"] = True
             durum["sekme"] = 0
             app.ciz()
             return
 
         # 3) Hesabını kurmuş daire sakini girişi
+        # (kullanıcı adı ve şifre birebir aynı olmalı: Ali ile ali farklıdır)
         kayit = KAYITLI.get(norm(k))
-        if kayit and kayit["sifre"] == s:
+        if kayit and kayit["ad"] == k and kayit["sifre"] == s:
             durum["kullanici"] = {
                 "ad": kayit["ad"],
                 "daire": f"Apt: {kayit['apt']} D: {kayit['daire']}",
                 "admin": False,
             }
+            await hatirla_kaydet()
             durum["giris"] = True
             durum["sekme"] = 0
             app.ciz()
@@ -90,7 +145,7 @@ def giris_ekrani(t, app):
                             ),
                         ),
                         ft.Text(
-                            "Aidat Takip",
+                            "Dairem",
                             size=32,
                             weight=ft.FontWeight.BOLD,
                             color="#FFFFFF",
@@ -141,6 +196,10 @@ def giris_ekrani(t, app):
                 kullanici,
                 sifre,
                 kod,
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    controls=[hatirla_satiri, unuttum],
+                ),
                 ft.Text(
                     "Yeni kayıtlarda yönetici kodunu girerek hesap "
                     "oluşturabilirsiniz.",
@@ -169,7 +228,20 @@ def giris_ekrani(t, app):
                     scroll=ft.ScrollMode.AUTO,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     spacing=0,
-                    controls=[ft.Container(height=150), kart_ic],
+                    controls=[
+                        ft.Container(height=150),
+                        kart_ic,
+                        ft.Container(  # firma adı: hafif silik
+                            opacity=0.45,
+                            padding=ft.Padding(0, 4, 0, 24),
+                            content=ft.Text(
+                                "LogicWorks",
+                                size=13,
+                                weight=ft.FontWeight.W_500,
+                                color=t["yazi"],
+                            ),
+                        ),
+                    ],
                 ),
                 tema_butonu,
             ],

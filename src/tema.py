@@ -9,6 +9,7 @@ ACIK = {
     "ust": "#4C1D95",
     "basari_kart": "#C9C3EE",
     "alt_bar": "#F6F4FC",
+    "anahtar_kapali": "#D5D0EA",  # aç/kapa anahtarının kapalıyken arka rengi
 }
 KOYU = {
     "bg": "#12101C",
@@ -19,14 +20,11 @@ KOYU = {
     "ust": "#2E1065",
     "basari_kart": "#3B2F6B",
     "alt_bar": "#1A1727",
+    "anahtar_kapali": "#322D4A",  # aç/kapa anahtarının kapalıyken arka rengi
 }
 
-GOLGE = ft.BoxShadow(
-    spread_radius=0,
-    blur_radius=18,
-    color="#33000000",
-    offset=ft.Offset(0, 5),
-)
+# Kartlarda gölge yok (düz görünüm). Gölge istersen None yerine eski BoxShadow'u yaz.
+GOLGE = None
 MOR_GOLGE = ft.BoxShadow(
     spread_radius=2,
     blur_radius=50,

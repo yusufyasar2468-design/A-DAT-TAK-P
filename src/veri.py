@@ -1,7 +1,10 @@
 # Tüm veriler burada. Sonra gerçek veritabanına bağlanacak.
+import json
 import os
+import secrets
+import traceback
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 # ---------- GİRİŞ BİLGİLERİ ----------
 ADMIN_KULLANICI = "RecepYasar"
@@ -15,7 +18,7 @@ HESAP = {"iban": "TR12 3456 7890 1234 5678 9012 34", "isim": "Recep Yaşar"}
 # Her daireye verilecek davet kodu. Admin, profil sekmesinden kodların adını
 # değiştirebilir. "kullanan": kodla hesap kuran kişinin adı (boşsa kullanılmadı).
 DAVET_KODLARI = [
-    {"kod": f"APARTMAN_{i}", "apt": 12, "daire": i, "kullanan": None}
+    {"kod": f"APARTMAN_{i}", "apt": 12, "daire": i, "no": str(i), "kullanan": None}
     for i in range(1, 6)
 ]
 
@@ -26,9 +29,10 @@ def norm(s):
 
 
 def kod_bul(kod):
-    """Yazılan koda ait daire kaydını döndürür (büyük/küçük harf fark etmez)."""
+    """Yazılan koda ait daire kaydını döndürür. Büyük/küçük harf birebir aynı olmalı."""
+    kod = (kod or "").strip()
     for d in DAVET_KODLARI:
-        if norm(d["kod"]) == norm(kod.strip()):
+        if d["kod"] == kod:
             return d
     return None
 
@@ -222,7 +226,8 @@ def daire_adi(d):
     isim = daire_ismi(d)
     if d.get("ozel"):
         return f"{isim} (Yönetici)"
-    return f"Daire {d['daire']} - {isim}" if isim else f"Daire {d['daire']}"
+    no = d.get("no") or d["daire"]
+    return f"Daire {no} - {isim}" if isim else f"Daire {no}"
 
 
 def odendi_mi(daire, ay, yil=None):
@@ -237,22 +242,39 @@ def odeme_degistir(d, ay, yil=None):
     if (yil, ay) in aylar:
         aylar.discard((yil, ay))
         hareket_geri_al(AIDAT_HAREKET.pop((daire, yil, ay), None))
+        _odeme_bildirimi(
+            daire,
+            f"{AYLAR_UZUN[ay - 1]} {yil} aidat ödemesi yönetici tarafından geri alındı.",
+            "uyari",
+        )
         return False
     aylar.add((yil, ay))
     isim = daire_ismi(d) or f"Daire {daire}"
     AIDAT_HAREKET[(daire, yil, ay)] = hareket_ekle(
         f"Aidat Geliri - {isim} ({AYLAR_UZUN[ay - 1]} {yil})", AIDAT_TUTARI
     )
+    _odeme_bildirimi(daire, f"{AYLAR_UZUN[ay - 1]} {yil} aidatınız ödenmiştir.", "odeme")
     return True
 
 
-BILDIRIMLER = []  # örn: ["Ekim aidatınız gecikti!"]  -> doluysa kırmızı nokta çıkar
 
 
 def kullanici_dairesi(ad):
     """Hesabı kurulmuş bir daire sakininin daire numarasını döndürür (yoksa None)."""
     k = KAYITLI.get(norm(ad))
     return k["daire"] if k else None
+
+
+def daire_goster(kul):
+    """Üst barda / profilde görünen daire yazısı. Admin'in girdiği güncel no'yu kullanır."""
+    if kul.get("admin"):
+        return kul["daire"]
+    k = KAYITLI.get(norm(kul["ad"]))
+    if k:
+        for d in DAVET_KODLARI:
+            if d["daire"] == k["daire"]:
+                return f"Daire {d.get('no') or d['daire']}"
+    return kul["daire"]
 
 
 def odenen_aylar(kul):
@@ -262,3 +284,365 @@ def odenen_aylar(kul):
     else:
         daire = kullanici_dairesi(kul["ad"])
     return ODEMELER.get(daire, set()) if daire is not None else set()
+
+
+def kullanici_anahtari(kul):
+    """Bildirim ve tercihlerin tutulduğu anahtar: yönetici için "admin", daire sakini
+    için daire numarası (hesabı yoksa None)."""
+    if kul.get("admin"):
+        return KENDI_DAIRE["daire"]
+    return kullanici_dairesi(kul["ad"])
+
+
+# ---------- BİLDİRİMLER (daire başına) ----------
+# daire -> [{"id","mesaj","tarih","okundu","tur","anahtar"}, ...]  (en yeni en üstte)
+BILDIRIMLER = {}
+# daire -> {"bildirim_acik": bildirimler açık mı, "hatirlat_gun": ödemeye kaç gün kala
+# hatırlatılsın (None = hatırlatma yok)}
+TERCIHLER = {}
+_GONDERILEN = set()  # (daire, anahtar): tekrar gönderilmesin (bildirim silinse bile)
+EN_COK_BILDIRIM = 50
+
+
+def tercih(daire):
+    return TERCIHLER.setdefault(daire, {"bildirim_acik": True, "hatirlat_gun": None})
+
+
+def tercih_ayarla(daire, **degerler):
+    tercih(daire).update(degerler)
+
+
+def bildirim_gonder(daire, mesaj, tur="bilgi", anahtar=None):
+    """Daireye bildirim bırakır. Bildirimler kapalıysa ya da aynı anahtarla daha önce
+    gönderildiyse göndermez. Gönderildiyse True döner."""
+    if daire is None or not tercih(daire)["bildirim_acik"]:
+        return False
+    if anahtar is not None:
+        if (daire, anahtar) in _GONDERILEN:
+            return False
+        _GONDERILEN.add((daire, anahtar))
+    simdi = datetime.now()
+    liste = BILDIRIMLER.setdefault(daire, [])
+    liste.insert(0, {
+        "id": uuid.uuid4().hex,
+        "mesaj": mesaj,
+        "tarih": f"{simdi.day:02d} {AYLAR[simdi.month - 1]} {simdi.year} "
+                 f"{simdi.hour:02d}:{simdi.minute:02d}",
+        "okundu": False,
+        "tur": tur,
+        "anahtar": anahtar,
+    })
+    del liste[EN_COK_BILDIRIM:]
+    return True
+
+
+def _odeme_bildirimi(daire, mesaj, tur):
+    """Yönetici bir ayı işaretleyince o dairedeki kişiye haber verir
+    (yöneticinin kendi dairesi için bildirim gitmez)."""
+    if daire != KENDI_DAIRE["daire"]:
+        bildirim_gonder(daire, mesaj, tur)
+
+
+def hatirlatma_uret(daire, bugun=None):
+    """Kişinin seçtiği "ödemeye kaç gün kala" sınırına girildiyse, henüz ödenmemiş
+    yaklaşan aidat için (dönem başına bir kez) hatırlatma bildirimi bırakır."""
+    ayar = tercih(daire)
+    gun = ayar["hatirlat_gun"]
+    if gun is None or not ayar["bildirim_acik"]:
+        return
+    bugun = bugun or date.today()
+    if bugun.day <= ODEME_GUNU:
+        vade = date(bugun.year, bugun.month, ODEME_GUNU)
+    elif bugun.month == 12:
+        vade = date(bugun.year + 1, 1, ODEME_GUNU)
+    else:
+        vade = date(bugun.year, bugun.month + 1, ODEME_GUNU)
+    if (vade.year, vade.month) in ODEMELER.get(daire, set()):
+        return  # o ay zaten (peşin) ödenmiş
+    kalan = (vade - bugun).days
+    if kalan > gun:
+        return
+    ay_adi = f"{AYLAR_UZUN[vade.month - 1]} {vade.year}"
+    if kalan == 0:
+        mesaj = f"Bugün {ay_adi} aidatının ödeme günü."
+    elif kalan == 1:
+        mesaj = f"{ay_adi} aidatının ödemesine 1 gün kaldı (yarın)."
+    else:
+        mesaj = f"{ay_adi} aidatının ödemesine {kalan} gün kaldı."
+    bildirim_gonder(
+        daire, mesaj, "hatirlatma", anahtar=f"hatirlatma-{vade.year}-{vade.month}"
+    )
+
+
+def bildirimler(kul):
+    """Kullanıcının bildirimleri (en yeni üstte). Önce vakti gelen hatırlatmaları üretir."""
+    daire = kullanici_anahtari(kul)
+    if daire is None:
+        return []
+    hatirlatma_uret(daire)
+    return list(BILDIRIMLER.get(daire, []))
+
+
+def okunmamis_var(kul):
+    """Zil üstündeki kırmızı nokta için: okunmamış bildirim var mı (kapalıysa hayır)."""
+    daire = kullanici_anahtari(kul)
+    if daire is None or not tercih(daire)["bildirim_acik"]:
+        return False
+    return any(not b["okundu"] for b in bildirimler(kul))
+
+
+def hepsini_okundu(kul):
+    daire = kullanici_anahtari(kul)
+    for b in BILDIRIMLER.get(daire, []):
+        b["okundu"] = True
+
+
+def bildirimleri_temizle(kul):
+    daire = kullanici_anahtari(kul)
+    if daire is not None:
+        BILDIRIMLER[daire] = []
+
+
+# ---------- "BENİ HATIRLA" OTURUMLARI ----------
+# Tarayıcıya şifre yazılmaz; sadece rastgele bir anahtar (token) saklanır.
+OTURUMLAR = {}  # token -> {"kullanici": {...}, "bitis": datetime}
+OTURUM_GUN = 30
+
+
+def oturum_ac(kul):
+    token = secrets.token_urlsafe(32)
+    OTURUMLAR[token] = {
+        "kullanici": dict(kul),
+        "bitis": datetime.now() + timedelta(days=OTURUM_GUN),
+    }
+    return token
+
+
+def oturum_bul(token):
+    """Geçerli bir oturum anahtarıysa kullanıcıyı döndürür, değilse None."""
+    kayit = OTURUMLAR.get(token or "")
+    if not kayit:
+        return None
+    kul = kayit["kullanici"]
+    if kayit["bitis"] < datetime.now() or (
+        not kul.get("admin") and norm(kul["ad"]) not in KAYITLI  # hesap silinmişse
+    ):
+        OTURUMLAR.pop(token, None)
+        return None
+    return dict(kul)
+
+
+def oturum_kapat(token):
+    OTURUMLAR.pop(token, None)
+
+
+# ---------- ŞİFRE SIFIRLAMA (yönetici onaylı) ----------
+# Yönetici profilden "Şifre Sıfırla"ya basar, 6 haneli tek kullanımlık kod üretilir ve
+# kullanıcıya söylenir. Kullanıcı giriş ekranındaki "Şifremi unuttum"dan kodla yeni
+# şifresini belirler.
+SIFIRLAMA_GECERLILIK_SAAT = 24
+SIFIRLAMA_EN_COK_DENEME = 5  # yanlış kod bu kadar girilirse kod iptal olur
+SIFIRLAMA_KODLARI = {}  # norm(kullanıcı_adı) -> {"kod", "bitis", "deneme"}
+
+
+def sifirlama_kodu_uret(ad):
+    """Hesabı olan kullanıcı için yeni sıfırlama kodu üretir (eskisi geçersiz olur).
+    Kullanıcı yoksa None döner."""
+    anahtar = norm(ad)
+    if anahtar not in KAYITLI:
+        return None
+    kod = f"{secrets.randbelow(1_000_000):06d}"
+    SIFIRLAMA_KODLARI[anahtar] = {
+        "kod": kod,
+        "bitis": datetime.now() + timedelta(hours=SIFIRLAMA_GECERLILIK_SAAT),
+        "deneme": 0,
+    }
+    return kod
+
+
+def sifirlama_kodu_sil(ad):
+    SIFIRLAMA_KODLARI.pop(norm(ad), None)
+
+
+def sifre_sifirla(ad, kod, yeni_sifre):
+    """Kod doğruysa şifreyi değiştirir. (başarılı mı, kullanıcıya gösterilecek mesaj)
+    döndürür. Kullanıcının "beni hatırla" oturumları da kapatılır."""
+    genel = "Kullanıcı adı veya kod hatalı."
+    anahtar = norm((ad or "").strip())
+    kayit = KAYITLI.get(anahtar)
+    rec = SIFIRLAMA_KODLARI.get(anahtar)
+    if not kayit or not rec:
+        return False, genel
+    if rec["bitis"] < datetime.now():
+        SIFIRLAMA_KODLARI.pop(anahtar, None)
+        return False, "Kodun süresi dolmuş. Yöneticiden yenisini iste."
+    if rec["deneme"] >= SIFIRLAMA_EN_COK_DENEME:
+        SIFIRLAMA_KODLARI.pop(anahtar, None)
+        return False, "Çok fazla hatalı deneme. Yöneticiden yeni kod iste."
+    if not secrets.compare_digest((kod or "").strip().encode(), rec["kod"].encode()):
+        rec["deneme"] += 1
+        return False, genel
+    kayit["sifre"] = yeni_sifre
+    SIFIRLAMA_KODLARI.pop(anahtar, None)
+    for token in [
+        tk for tk, v in OTURUMLAR.items()
+        if not v["kullanici"].get("admin") and norm(v["kullanici"]["ad"]) == anahtar
+    ]:
+        OTURUMLAR.pop(token, None)
+    return True, "Şifren değişti ✓ Giriş ekranına yönlendiriliyorsun..."
+
+
+# ---------- KALICI DEPOLAMA (telefonda JSON dosyası) ----------
+# Bütün veriler tek bir veri.json dosyasında tutulur. Telefonda uygulamanın kendi
+# kalıcı klasörüne (FLET_APP_STORAGE_DATA), bilgisayarda dosyanın yanına yazılır.
+# Uygulama kapanıp açılınca ya da güncellenince veriler yerinde kalır.
+VERI_DOSYASI = os.path.join(
+    os.environ.get("FLET_APP_STORAGE_DATA") or os.path.dirname(os.path.abspath(__file__)),
+    "veri.json",
+)
+_KAYIT = {"yuklendi": False, "son": None}
+
+
+def _anlik():
+    """Tüm verinin JSON'a çevrilebilir kopyası. Hareketler demet olduğu için diğer
+    kayıtlar (kanıt, gider kalemi, aidat) onlara KASA_HAREKETLERI içindeki sıra
+    numarasıyla bağlanır."""
+    idx = {id(h): i for i, h in enumerate(KASA_HAREKETLERI)}
+    return {
+        "surum": 1,
+        "davet_kodlari": DAVET_KODLARI,
+        "kayitli": KAYITLI,
+        "kasa_bakiye": KASA["bakiye"],
+        "hareketler": [list(h) for h in KASA_HAREKETLERI],
+        "kanitlar": {str(idx[k]): v for k, v in KANITLAR.items() if k in idx},
+        "gider_kalemleri": [
+            {
+                **k,
+                "kayit": idx.get(id(k["kayit"])) if k.get("kayit") is not None else None,
+                "donem": list(k["donem"]) if k.get("donem") else None,
+            }
+            for k in GIDER_KALEMLERI
+        ],
+        "odemeler": [[d, sorted([y, a] for y, a in aylar)] for d, aylar in ODEMELER.items()],
+        "aidat_hareket": [
+            [d, y, a, idx[id(h)]]
+            for (d, y, a), h in AIDAT_HAREKET.items()
+            if id(h) in idx
+        ],
+        "bildirimler": [[d, liste] for d, liste in BILDIRIMLER.items()],
+        "tercihler": [[d, ayar] for d, ayar in TERCIHLER.items()],
+        "gonderilen": [list(x) for x in _GONDERILEN],
+        "oturumlar": {
+            tk: {"kullanici": v["kullanici"], "bitis": v["bitis"].isoformat()}
+            for tk, v in OTURUMLAR.items()
+        },
+        "sifirlama": {
+            k: {"kod": v["kod"], "bitis": v["bitis"].isoformat(), "deneme": v["deneme"]}
+            for k, v in SIFIRLAMA_KODLARI.items()
+        },
+    }
+
+
+def verileri_kaydet():
+    """Veri değiştiyse veri.json'a yazar (değişmediyse hiçbir şey yapmaz).
+    Önce geçici dosyaya yazılıp yerine taşınır: yazarken kapanırsa eski dosya bozulmaz."""
+    if not _KAYIT["yuklendi"]:  # yüklemeden yazma: eski veriyi boş veriyle ezmesin
+        return False
+    try:
+        metin = json.dumps(_anlik(), ensure_ascii=False)
+    except Exception:
+        traceback.print_exc()
+        return False
+    if metin == _KAYIT["son"]:
+        return True
+    try:
+        os.makedirs(os.path.dirname(VERI_DOSYASI), exist_ok=True)
+        gecici = VERI_DOSYASI + ".tmp"
+        with open(gecici, "w", encoding="utf-8") as f:
+            f.write(metin)
+        os.replace(gecici, VERI_DOSYASI)
+        _KAYIT["son"] = metin
+        return True
+    except OSError:
+        traceback.print_exc()
+        return False
+
+
+def verileri_yukle():
+    """veri.json varsa içindekileri belleğe yükler (yalnızca bir kez). Dosya yoksa ya da
+    bozuksa varsayılan verilerle başlar; bozuk dosya veri.json.bozuk adıyla saklanır."""
+    if _KAYIT["yuklendi"]:
+        return
+    if os.path.exists(VERI_DOSYASI):
+        try:
+            with open(VERI_DOSYASI, encoding="utf-8") as f:
+                d = json.load(f)
+
+            davet = d["davet_kodlari"]
+            for x in davet:
+                x.setdefault("no", str(x["daire"]))
+            hareketler = [tuple(h) for h in d["hareketler"]]
+            kalemler = []
+            for k in d["gider_kalemleri"]:
+                k = dict(k)
+                k["kayit"] = hareketler[k["kayit"]] if k.get("kayit") is not None else None
+                k["donem"] = tuple(k["donem"]) if k.get("donem") else None
+                kalemler.append(k)
+            simdi = datetime.now()
+            yeni = {
+                "davet": davet,
+                "kayitli": d["kayitli"],
+                "bakiye": d["kasa_bakiye"],
+                "hareketler": hareketler,
+                "kanitlar": {id(hareketler[int(i)]): v for i, v in d["kanitlar"].items()},
+                "kalemler": kalemler,
+                "odemeler": {x[0]: {tuple(a) for a in x[1]} for x in d["odemeler"]},
+                "aidat": {(x[0], x[1], x[2]): hareketler[x[3]] for x in d["aidat_hareket"]},
+                "bildirimler": {x[0]: x[1] for x in d["bildirimler"]},
+                "tercihler": {x[0]: x[1] for x in d["tercihler"]},
+                "gonderilen": {tuple(x) for x in d["gonderilen"]},
+                "oturumlar": {
+                    tk: {"kullanici": v["kullanici"], "bitis": datetime.fromisoformat(v["bitis"])}
+                    for tk, v in d["oturumlar"].items()
+                    if datetime.fromisoformat(v["bitis"]) > simdi
+                },
+                "sifirlama": {
+                    k: {
+                        "kod": v["kod"],
+                        "bitis": datetime.fromisoformat(v["bitis"]),
+                        "deneme": v["deneme"],
+                    }
+                    for k, v in d["sifirlama"].items()
+                },
+            }
+        except Exception:
+            traceback.print_exc()
+            try:
+                os.replace(VERI_DOSYASI, VERI_DOSYASI + ".bozuk")
+            except OSError:
+                pass
+        else:
+            # Başka dosyalar bu nesneleri import ettiği için yerinde güncellenir
+            DAVET_KODLARI[:] = yeni["davet"]
+            KAYITLI.clear()
+            KAYITLI.update(yeni["kayitli"])
+            KASA["bakiye"] = yeni["bakiye"]
+            KASA_HAREKETLERI[:] = yeni["hareketler"]
+            KANITLAR.clear()
+            KANITLAR.update(yeni["kanitlar"])
+            GIDER_KALEMLERI[:] = yeni["kalemler"]
+            ODEMELER.clear()
+            ODEMELER.update(yeni["odemeler"])
+            AIDAT_HAREKET.clear()
+            AIDAT_HAREKET.update(yeni["aidat"])
+            BILDIRIMLER.clear()
+            BILDIRIMLER.update(yeni["bildirimler"])
+            TERCIHLER.clear()
+            TERCIHLER.update(yeni["tercihler"])
+            _GONDERILEN.clear()
+            _GONDERILEN.update(yeni["gonderilen"])
+            OTURUMLAR.clear()
+            OTURUMLAR.update(yeni["oturumlar"])
+            SIFIRLAMA_KODLARI.clear()
+            SIFIRLAMA_KODLARI.update(yeni["sifirlama"])
+    _KAYIT["yuklendi"] = True

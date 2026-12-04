@@ -11,7 +11,11 @@ from veri import (
     ODEME_GUNU,
     TAKIP_BASLANGIC_AY,
     TAKIP_BASLANGIC_YIL,
+    hatirlatma_uret,
+    kullanici_anahtari,
     odenen_aylar,
+    tercih,
+    tercih_ayarla,
 )
 
 
@@ -219,7 +223,21 @@ def kasa_karti(t, app):
     )
 
 
-def hatirlatici(t, b):
+def mor_gradyan():
+    """Ödeme Hatırlatıcı kartı ve hatırlatma günü paneli aynı mor renk geçişini kullanır."""
+    return ft.LinearGradient(
+        begin=ft.Alignment(-1, -1),
+        end=ft.Alignment(1, 1),
+        colors=["#6D28D9", "#8B5CF6"],
+    )
+
+
+def hatirlatici(t, app, b):
+    page = app.page
+    daire = kullanici_anahtari(app.durum["kullanici"])
+    ayar = tercih(daire) if daire is not None else None
+    gun = ayar["hatirlat_gun"] if ayar else None
+
     if b["odendi"]:
         ikon, ikon_renk = ft.Icons.EVENT_AVAILABLE, "#FFFFFF"
         mesaj = (
@@ -234,33 +252,144 @@ def hatirlatici(t, b):
         )
         if b["eksik"] > 1:
             mesaj += f" Toplam {b['eksik']} aylık aidat ödenmemiş."
-    return ft.Container(
+
+    if gun is None:
+        ayar_yazi = "Hatırlatma kapalı. Zile basıp ödemeye kaç gün kala haber vereceğimizi seç."
+    else:
+        ayar_yazi = f"Hatırlatma: ödemeye {gun} gün kala bildirim gelir."
+        if not ayar["bildirim_acik"]:
+            ayar_yazi += " (Bildirimler kapalı olduğu için şu an gelmez.)"
+
+    # ---------- zil: hatırlatma ayarı ----------
+    hata = ft.Text("", size=12, color="#FECACA", visible=False)
+    giris = ft.TextField(
+        value=str(gun) if gun else "",
+        hint_text="Kaç gün? (1-30)",
+        keyboard_type=ft.KeyboardType.NUMBER,
+        dense=True,
+        border_radius=12,
+        border_width=0,
+        filled=True,
+        bgcolor="#33FFFFFF",
+        color="#FFFFFF",
+        hint_style=ft.TextStyle(color="#D4CCF5"),
+        expand=True,
+    )
+
+    def kaydet(e):
+        try:
+            n = int((giris.value or "").strip())
+        except ValueError:
+            n = 0
+        if not 1 <= n <= 30:
+            hata.value = "1 ile 30 arasında bir sayı yaz."
+            hata.visible = True
+            page.update()
+            return
+        tercih_ayarla(daire, hatirlat_gun=n)
+        hatirlatma_uret(daire)  # vakti zaten geldiyse bildirim hemen düşsün
+        app.ciz()
+
+    def kapat(e):
+        tercih_ayarla(daire, hatirlat_gun=None)
+        app.ciz()
+
+    kaydet_butonu = ft.Container(
+        on_click=kaydet,
+        bgcolor="#FFFFFF",
+        border_radius=12,
+        padding=ft.Padding(16, 10, 16, 10),
+        content=ft.Text("Kaydet", size=14, weight=ft.FontWeight.BOLD, color="#5B21B6"),
+    )
+    kapat_butonu = ft.Container(
+        visible=gun is not None,
+        on_click=kapat,
+        padding=4,
+        content=ft.Text(
+            "Hatırlatmayı kapat",
+            size=13,
+            weight=ft.FontWeight.W_500,
+            color="#FECACA",
+        ),
+    )
+    # Panel artık Ödeme Hatırlatıcı kutusunun içinde değil, hemen ÜSTÜNDE ayrı bir mor kart.
+    panel = ft.Container(
+        visible=False,
         border_radius=22,
         padding=16,
         shadow=GOLGE,
-        gradient=ft.LinearGradient(
-            begin=ft.Alignment(-1, -1),
-            end=ft.Alignment(1, 1),
-            colors=["#6D28D9", "#8B5CF6"],
-        ),
+        gradient=mor_gradyan(),
         content=ft.Column(
-            spacing=4,
+            spacing=8,
             controls=[
-                ft.Row(
-                    controls=[
-                        ft.Icon(ikon, color=ikon_renk),
-                        ft.Text(
-                            "Ödeme Hatırlatıcı",
-                            size=18,
-                            weight=ft.FontWeight.BOLD,
-                            color="#FFFFFF",
-                        ),
-                    ]
+                ft.Text(
+                    "Ödemeye kaç gün kala bildirim gönderelim?",
+                    size=14,
+                    color="#FFFFFF",
                 ),
-                ft.Text(mesaj, size=14, color="#FFFFFF"),
+                ft.Row(spacing=8, controls=[giris, kaydet_butonu]),
+                hata,
+                kapat_butonu,
             ],
         ),
     )
+
+    def panel_ac_kapa(e):
+        panel.visible = not panel.visible
+        hata.visible = False
+        page.update()
+
+    zil = ft.Container(
+        visible=daire is not None,
+        width=40,
+        height=40,
+        shape=ft.BoxShape.CIRCLE,
+        bgcolor="#33FFFFFF",
+        alignment=ft.Alignment(0, 0),
+        on_click=panel_ac_kapa,
+        content=ft.Icon(
+            ft.Icons.NOTIFICATIONS_ACTIVE
+            if gun is not None
+            else ft.Icons.NOTIFICATIONS_NONE,
+            color="#FFFFFF",
+            size=22,
+        ),
+    )
+
+    ana_kart = ft.Container(
+        border_radius=22,
+        padding=16,
+        shadow=GOLGE,
+        gradient=mor_gradyan(),
+        content=ft.Column(
+            spacing=6,
+            controls=[
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Row(
+                            spacing=8,
+                            controls=[
+                                ft.Icon(ikon, color=ikon_renk),
+                                ft.Text(
+                                    "Ödeme Hatırlatıcı",
+                                    size=18,
+                                    weight=ft.FontWeight.BOLD,
+                                    color="#FFFFFF",
+                                ),
+                            ],
+                        ),
+                        zil,
+                    ],
+                ),
+                ft.Text(mesaj, size=14, color="#FFFFFF"),
+                ft.Text(ayar_yazi, size=12, color="#E9E1FF"),
+            ],
+        ),
+    )
+    # Sıra önemli: önce panel (zile basınca açılır), altında asıl kart.
+    return ft.Column(spacing=16, controls=[panel, ana_kart])
 
 
 def ana_sayfa(t, app):
@@ -273,6 +402,6 @@ def ana_sayfa(t, app):
             durum_karti(t, b),
             son_odenenler(t, app, b),
             kasa_karti(t, app),
-            hatirlatici(t, b),
+            hatirlatici(t, app, b),
         ],
     )

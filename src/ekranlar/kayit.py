@@ -125,8 +125,7 @@ def kayit_ekrani(t, app):
                         controls=[
                             ft.Icon(ft.Icons.CHECK_CIRCLE, color="#C4B5FD"),
                             ft.Text(
-                                f"Davet Kodu Doğrulandı • Apt: {bilgi['apt']} "
-                                f"D: {bilgi['daire']}",
+                                f"Davet Kodu Doğrulandı • Daire {bilgi.get('no') or bilgi['daire']}",
                                 size=14,
                                 color="#FFFFFF",
                             ),
